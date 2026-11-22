@@ -164,6 +164,34 @@ refresh_tools_bypasses_cache_test() ->
     erl_mcp_client:stop(Pid),
     mock_client_transport:stop(Mock).
 
+initialize_transport_failure_enters_reconnecting_test() ->
+    Mock = mock_client_transport:new(),
+    ok = mock_client_transport:queue_error(Mock, {transport_error, timeout}),
+    {ok, Pid} = start_client(Mock, #{}),
+    Status = erl_mcp_client:status(Pid),
+    ?assertEqual(reconnecting, maps:get(state, Status)),
+    ?assertEqual({transport_error, timeout}, maps:get(last_error, Status)),
+    erl_mcp_client:stop(Pid),
+    mock_client_transport:stop(Mock).
+
+session_not_found_clears_tool_cache_and_reconnects_test() ->
+    Mock = mock_client_transport:new(),
+    queue_initialize(Mock),
+    Tools = [#{<<"name">> => <<"echo">>,
+               <<"inputSchema">> => #{<<"type">> => <<"object">>}}],
+    ok = mock_client_transport:queue_response(Mock, tools_list_response(2, Tools)),
+    ok = mock_client_transport:queue_error(Mock, session_not_found),
+    {ok, Pid} = start_client(Mock, #{}),
+    {ok, [_]} = erl_mcp_client:list_tools(Pid),
+    ?assertEqual({error, session_not_found},
+                 erl_mcp_client:call(Pid, <<"echo">>, #{}, 5000)),
+    Status = erl_mcp_client:status(Pid),
+    ?assertEqual(reconnecting, maps:get(state, Status)),
+    ?assertEqual(0, maps:get(tool_count, Status)),
+    ?assertEqual(session_not_found, maps:get(last_error, Status)),
+    erl_mcp_client:stop(Pid),
+    mock_client_transport:stop(Mock).
+
 update_auth_test() ->
     Mock = mock_client_transport:new(),
     queue_initialize(Mock),
