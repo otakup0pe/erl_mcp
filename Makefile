@@ -4,7 +4,7 @@ ROOT_DIR:=$(shell dirname $(realpath $(lastword $(MAKEFILE_LIST))))
         test docker-test local-test local-eunit local-ct \
         dialyzer docker-dialyzer local-dialyzer \
         shell docker-shell local-shell lint-secrets lint-secrets-staged \
-        docker-build resolve-checkouts dev-upgrade clean
+        docker-build resolve-checkouts dev-upgrade not-root clean
 
 REBAR3 ?= rebar3
 CHECKOUTS_OVERRIDE = docker-compose.checkouts.yml
@@ -15,6 +15,9 @@ GITLEAKS_SOURCE ?= .
 # `git` mode reads COMMITS, so it cannot see staged-but-uncommitted content.
 # lint-secrets-staged overrides this with the documented staged invocation.
 GITLEAKS_FLAGS ?=
+# The container builds into the bind-mounted tree, so it runs as the invoking
+# user. docker-compose.test.yml reads RUN_AS for that.
+export RUN_AS ?= $(shell id -u):$(shell id -g)
 
 export BUILDX_BUILDER ?= default
 
@@ -38,22 +41,28 @@ docker-build: resolve-checkouts
 	$(COMPOSE) build
 
 docker-compile: docker-build
-	$(COMPOSE) run --rm test make local-compile
+	$(COMPOSE) run --rm test make not-root local-compile
 
 docker-test: docker-build
 	$(COMPOSE) run --rm test
 
 docker-dialyzer: docker-build
-	$(COMPOSE) run --rm test make local-dialyzer
+	$(COMPOSE) run --rm test make not-root local-dialyzer
 
 docker-shell: docker-build
-	$(COMPOSE) run --rm test make local-shell
+	$(COMPOSE) run --rm test make not-root local-shell
 
 local-compile:
 	$(REBAR3) compile
 
 local-test: local-eunit local-ct local-dialyzer
 	$(REBAR3) cover
+
+# The compose service runs this before anything that builds: it bind-mounts
+# the tree, and build output that root owns there cannot be reused or
+# removed by the tree's owner.
+not-root:
+	@sh scripts/check-not-root
 
 local-eunit:
 	$(REBAR3) eunit
@@ -89,7 +98,7 @@ dev-upgrade: resolve-checkouts
 		unlock_cmd="rebar3 unlock $$target"; \
 		rm_cmd="rm -rf _build/default/lib/$$target _build/test/lib/$$target"; \
 	fi; \
-	$(COMPOSE) run --rm test sh -c "$$unlock_cmd && $$rm_cmd && rebar3 deps && rebar3 lock"
+	$(COMPOSE) run --rm test sh -c "make not-root && $$unlock_cmd && $$rm_cmd && rebar3 deps && rebar3 lock"
 	@rc=0; sh scripts/verify-erlang-lock --since _build/rebar-lock.before $(DEP) || rc=$$?; \
 		rm -f _build/rebar-lock.before; \
 		exit $$rc

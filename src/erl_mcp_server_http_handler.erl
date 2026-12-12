@@ -7,6 +7,11 @@
 %% is carried via the `Mcp-Session-Id' header. Wire this module
 %% into your cowboy router; no public API beyond `init/2'.
 %%
+%% Trusted Cowboy middleware can attach an application map with
+%% `Req#{erl_mcp_request_context => Context}'. Tool handlers receive it
+%% under `transport_context'. The map describes the current HTTP POST
+%% and is shared by its batch entries.
+%%
 %% Example:
 %% ```
 %% Dispatch = cowboy_router:compile([
@@ -229,7 +234,15 @@ get_or_create_session(Req0, _State) ->
 %% is an open map (`_ => _') that middlewares are expected to store on --
 %% so the stash is read directly.
 request_context(Req) ->
-    Ctx = #{auth_principal => maps:get(auth_principal, Req, undefined)},
+    Ctx0 = #{auth_principal => maps:get(auth_principal, Req, undefined)},
+    Ctx = case maps:find(erl_mcp_request_context, Req) of
+        {ok, AppContext} when is_map(AppContext) ->
+            Ctx0#{transport_context => AppContext};
+        error ->
+            Ctx0;
+        {ok, _} ->
+            error(invalid_transport_context)
+    end,
     case cowboy_req:header(<<"x-consumer-role">>, Req, undefined) of
         undefined -> Ctx;
         Role -> Ctx#{consumer_role => Role}

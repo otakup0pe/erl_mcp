@@ -15,4 +15,11 @@
 principal() -> ?PRINCIPAL.
 
 execute(Req, Env) ->
-    {ok, Req#{auth_principal => ?PRINCIPAL}, Env}.
+    Authenticated = Req#{auth_principal => ?PRINCIPAL},
+    case {cowboy_req:header(<<"authorization">>, Req),
+          maps:find(test_transport_context, Env)} of
+        {<<"Bearer fixture-context">>, {ok, Context}} ->
+            {ok, Authenticated#{erl_mcp_request_context => Context}, Env};
+        _ ->
+            {ok, Authenticated, Env}
+    end.

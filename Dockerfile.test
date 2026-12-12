@@ -25,4 +25,10 @@ RUN curl -fsSL https://github.com/erlang/rebar3/releases/download/${REBAR3_VERSI
     && chmod +x /usr/local/bin/rebar3 \
     && rebar3 version
 
+# The container runs as the invoking host user: an arbitrary uid with no
+# passwd entry, so HOME and the build dir must be writable by any uid. A
+# named volume mounted over either path inherits this mode.
+ENV HOME=/home/build
+RUN mkdir -p /app/_build /home/build && chmod 1777 /app/_build /home/build
+
 CMD ["make", "local-test"]
