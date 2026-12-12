@@ -15,6 +15,7 @@
     post_tools_call/1,
     post_tools_call_consumer_role/1,
     post_tools_call_auth_principal/1,
+    post_tools_call_transport_context/1,
     post_tools_call_without_auth_middleware/1,
     post_large_body_tools_call/1,
     post_oversized_body/1,
@@ -33,6 +34,7 @@ all() -> [
     post_tools_call,
     post_tools_call_consumer_role,
     post_tools_call_auth_principal,
+    post_tools_call_transport_context,
     post_tools_call_without_auth_middleware,
     post_large_body_tools_call,
     post_oversized_body,
@@ -249,6 +251,47 @@ post_tools_call_auth_principal(Config) ->
         cowboy:stop_listener(test_mcp_auth_listener)
     end.
 
+post_tools_call_transport_context(Config) ->
+    AppContext = #{trace => make_ref()},
+    ToolName = <<"transport_context_echo">>,
+    Tool = #tool{
+        name = ToolName,
+        description = <<"Reports middleware context presence">>,
+        input_schema = #{<<"type">> => <<"object">>}
+    },
+    Handler = fun(_Args, Context) ->
+        Text = case maps:find(transport_context, Context) of
+            {ok, AppContext} -> <<"present">>;
+            error -> <<"absent">>;
+            {ok, _} -> <<"unexpected context">>
+        end,
+        {ok, #{<<"content">> => [erl_mcp_protocol_content:to_map(
+            erl_mcp_protocol_content:text(Text))]}}
+    end,
+    ok = erl_mcp_server_tool_registry:register_tool(Tool, Handler),
+    Dispatch = proplists:get_value(dispatch, Config),
+    {ok, _} = cowboy:start_clear(test_mcp_context_listener, [{port, 0}], #{
+        env => #{dispatch => Dispatch, test_transport_context => AppContext},
+        middlewares => [cowboy_router, mock_auth_middleware, cowboy_handler]
+    }),
+    try
+        Port = ranch:get_port(test_mcp_context_listener),
+        BaseUrl = "http://localhost:" ++ integer_to_list(Port),
+        SessionId = do_initialize(BaseUrl),
+        Headers = [{"mcp-session-id", SessionId}],
+        Authenticated = [{"authorization", "Bearer fixture-context"} | Headers],
+        ?assertEqual(<<"present">>,
+                     call_echo_tool(BaseUrl, ToolName, 25, Authenticated)),
+        ?assertEqual(<<"absent">>,
+                     call_echo_tool(BaseUrl, ToolName, 26, Headers)),
+        CallerHeaders = [{"erl-mcp-request-context", "caller-context"} | Headers],
+        CallerArgs = #{<<"transport_context">> => #{<<"trace">> => <<"caller-context">>}},
+        ?assertEqual(<<"absent">>,
+                     call_echo_tool(BaseUrl, ToolName, 27, CallerHeaders, CallerArgs))
+    after
+        cowboy:stop_listener(test_mcp_context_listener)
+    end.
+
 %% No authenticating middleware: the key is present and clearly absent,
 %% never an empty binary, and consumer_role is unaffected.
 post_tools_call_without_auth_middleware(Config) ->
@@ -356,9 +399,12 @@ ctx_echo_handler(Key) ->
     end.
 
 call_echo_tool(BaseUrl, ToolName, Id, Headers) ->
+    call_echo_tool(BaseUrl, ToolName, Id, Headers, #{}).
+
+call_echo_tool(BaseUrl, ToolName, Id, Headers, Arguments) ->
     CallReq = erl_mcp_protocol_jsonrpc:request(Id, <<"tools/call">>, #{
         <<"name">> => ToolName,
-        <<"arguments">> => #{}
+        <<"arguments">> => Arguments
     }),
     {ok, Body, _H, 200} = post_json_full(BaseUrl ++ "/mcp", CallReq, Headers),
     {ok, Decoded} = erl_mcp_protocol_jsonrpc:decode(Body),

@@ -5,18 +5,25 @@ services:
       context: .
       dockerfile: Dockerfile.test
     working_dir: /app
+    # Runs as the user that owns the bind-mounted tree, so nothing it writes
+    # there is root-owned. RUN_AS comes from the Makefile; the in-container
+    # guard refuses to run when it is left at root.
+    user: "${RUN_AS:-0:0}"
     volumes:
       - .:/app
-      - build_cache:/app/_build
-      - rebar3_cache:/root/.cache/rebar3
+      # A named volume inherits the ownership and mode of the image path it
+      # is created over, and both of these are world-writable in the image,
+      # so any uid can build in them.
+      - build_cache_user:/app/_build
+      - build_home_user:/home/build
       # erl_mcp deps (cowboy) are public and don't need SSH, but the
       # plumbing is included for symmetry with klotho/moirai. Falls
       # back to /dev/null when SSH_AUTH_SOCK is unset on the host.
       - ${SSH_AUTH_SOCK:-/dev/null}:/ssh-agent
     environment:
       SSH_AUTH_SOCK: /ssh-agent
-    command: ["make", "local-test"]
+    command: ["make", "not-root", "local-test"]
 
 volumes:
-  build_cache:
-  rebar3_cache:
+  build_cache_user:
+  build_home_user:

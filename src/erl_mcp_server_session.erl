@@ -33,8 +33,7 @@
     in_flight = #{} :: #{reference() => {term(), integer(), reference(), pid()}},
     idle_timeout :: pos_integer(),
     idle_timer :: undefined | reference(),
-    on_close :: undefined | fun((binary()) -> any()),
-    req_ctx = #{} :: map()
+    on_close :: undefined | fun((binary()) -> any())
 }).
 
 %% @doc Start an unregistered MCP session.
@@ -63,8 +62,8 @@ handle_message(Session, Message) ->
 
 %% @doc Dispatch a message carrying a per-request context map (e.g. the
 %% unverified `consumer_role' header, or an `auth_principal' resolved by
-%% an authenticating transport layer). ReqCtx is merged into the
-%% tool-handler Context UNDER `session_id'.
+%% an authenticating transport layer). The handler receives this map
+%% with the session's own `session_id'.
 -spec handle_message(pid(), term(), map()) ->
     ok | {reply, term()} | {error, term()}.
 handle_message(Session, Message, ReqCtx) ->
@@ -128,8 +127,8 @@ init(Opts) ->
     }}.
 
 handle_call({handle_message, Message, ReqCtx}, From, State) ->
-    State1 = reset_idle_timer(State#state{req_ctx = ReqCtx}),
-    case dispatch(Message, From, State1) of
+    State1 = reset_idle_timer(State),
+    case dispatch(Message, From, ReqCtx, State1) of
         {reply, Reply, NewState} ->
             {reply, {reply, Reply}, NewState};
         {noreply, NewState} ->
@@ -279,54 +278,54 @@ terminate(Reason, State) ->
     ok.
 
 dispatch(#jsonrpc_request{method = <<"initialize">>, params = Params, id = Id},
-         _From, #state{role = server, status = uninitialized} = State) ->
+         _From, _ReqCtx, #state{role = server, status = uninitialized} = State) ->
     handle_initialize(Id, Params, State);
 
 dispatch(#jsonrpc_notification{method = <<"notifications/initialized">>},
-         _From, #state{role = server, status = initialized} = State) ->
+         _From, _ReqCtx, #state{role = server, status = initialized} = State) ->
     {noreply, State};
 
-dispatch(#jsonrpc_request{method = <<"ping">>, id = Id}, _From, State) ->
+dispatch(#jsonrpc_request{method = <<"ping">>, id = Id}, _From, _ReqCtx, State) ->
     Reply = erl_mcp_protocol_jsonrpc:response(Id, #{}),
     {reply, Reply, State};
 
 dispatch(#jsonrpc_request{method = <<"notifications/cancelled">>,
                            params = Params},
-         _From, State) ->
+         _From, _ReqCtx, State) ->
     handle_cancellation(Params, State);
 
 dispatch(#jsonrpc_notification{method = <<"notifications/progress">>,
                                 params = Params},
-         _From, State) ->
+         _From, _ReqCtx, State) ->
     handle_progress(Params, State);
 
-dispatch(#jsonrpc_response{id = Id} = Resp, _From, State) ->
+dispatch(#jsonrpc_response{id = Id} = Resp, _From, _ReqCtx, State) ->
     handle_pending_response(Id, {ok, Resp}, State);
 
-dispatch(#jsonrpc_error{id = Id} = Err, _From, State) ->
+dispatch(#jsonrpc_error{id = Id} = Err, _From, _ReqCtx, State) ->
     handle_pending_response(Id, {error, Err}, State);
 
 dispatch(#jsonrpc_request{method = Method, id = Id, params = Params},
-         From, State) ->
+         From, ReqCtx, State) ->
     case maps:get(Method, State#state.handlers, undefined) of
         undefined ->
             ErrResp = erl_mcp_protocol_jsonrpc:error_response(
                 Id, ?METHOD_NOT_FOUND, <<"Method not found">>),
             {reply, ErrResp, State};
         Handler when is_function(Handler, 2) ->
-            spawn_handler(Handler, Params, From, Id, State)
+            spawn_handler(Handler, Params, From, Id, ReqCtx, State)
     end;
 
-dispatch(#jsonrpc_notification{}, _From, State) ->
+dispatch(#jsonrpc_notification{}, _From, _ReqCtx, State) ->
     {noreply, State};
 
-dispatch(_, _From, State) ->
+dispatch(_, _From, _ReqCtx, State) ->
     {error, invalid_message, State}.
 
-spawn_handler(Handler, Params, From, Id, State) ->
+spawn_handler(Handler, Params, From, Id, ReqCtx, State) ->
     SessionPid = self(),
     Ref = make_ref(),
-    Context = (State#state.req_ctx)#{session_id => State#state.id},
+    Context = ReqCtx#{session_id => State#state.id},
     {Pid, MonRef} = spawn_monitor(fun() ->
         Result = try Handler(Params, Context) of
             {ok, ResultMap} ->
